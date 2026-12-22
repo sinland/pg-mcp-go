@@ -33,7 +33,7 @@ func newMux(users routes) http.Handler {
 	mux := http.NewServeMux()
 	mux.Handle("/mcp", users)
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) {
-		w.Write([]byte("ok\n"))
+		_, _ = w.Write([]byte("ok\n"))
 	})
 	return mux
 }

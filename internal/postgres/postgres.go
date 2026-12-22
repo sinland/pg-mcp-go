@@ -60,7 +60,7 @@ func (db *Database) Query(ctx context.Context, sql string) (Result, error) {
 	if err != nil {
 		return Result{}, &ConnectionError{Reason: connectionReason(err)}
 	}
-	defer conn.Close(ctx)
+	defer func() { _ = conn.Close(ctx) }()
 	if err := conn.Exec(ctx, "BEGIN READ ONLY").Close(); err != nil {
 		return Result{}, errors.New("could not start a read-only transaction")
 	}

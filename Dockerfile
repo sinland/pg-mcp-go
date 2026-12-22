@@ -5,7 +5,7 @@ RUN go mod download
 COPY cmd/ ./cmd/
 COPY internal/ ./internal/
 ENV CGO_ENABLED=0
-RUN go mod tidy && go test ./... && go build -trimpath -ldflags="-s -w" -o /out/pg-mcp ./cmd/pg-mcp
+RUN go test -mod=readonly ./... && go build -mod=readonly -trimpath -ldflags="-s -w" -o /out/pg-mcp ./cmd/pg-mcp
 
 FROM scratch
 COPY --from=build /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/ca-certificates.crt
