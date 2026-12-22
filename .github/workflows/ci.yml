@@ -113,9 +113,14 @@ jobs:
           sed -e "s/REPLACE_WITH_RANDOM_KEY_1/$(openssl rand -hex 32)/" \
               -e "s/REPLACE_WITH_RANDOM_KEY_2/$(openssl rand -hex 32)/" \
               config.example.yaml > "$config"
+          chmod 644 "$config"
           trap 'docker rm -f pg-mcp-ci; rm -f "$config"' EXIT
           docker run -d --name pg-mcp-ci --read-only --cap-drop=ALL \
             -v "$config:/etc/pg-mcp/config.yaml:ro" -p 127.0.0.1:8080:8080 \
             pg-mcp:ci -listen 0.0.0.0:8080
-          curl -fsS --retry 5 --retry-connrefused --retry-delay 1 \
-            http://127.0.0.1:8080/healthz | grep -Fx ok
+          # Docker can reset connections while the server is starting.
+          if ! curl -fsS --retry 10 --retry-all-errors --retry-delay 1 --max-time 3 \
+            http://127.0.0.1:8080/healthz | grep -Fx ok; then
+            docker logs pg-mcp-ci
+            exit 1
+          fi
