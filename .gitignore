@@ -11,3 +11,4 @@ config.yml
 /pg-mcp
 /bin/
 coverage.out
+/deploy.sh
