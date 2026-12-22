@@ -58,7 +58,7 @@ func (db *Database) Query(ctx context.Context, sql string) (Result, error) {
 	// back the transaction on every exit path, even with unread rows.
 	conn, err := pgconn.ConnectConfig(ctx, db.conn)
 	if err != nil {
-		return Result{}, errors.New("database connection failed")
+		return Result{}, &ConnectionError{Reason: connectionReason(err)}
 	}
 	defer conn.Close(ctx)
 	if err := conn.Exec(ctx, "BEGIN READ ONLY").Close(); err != nil {

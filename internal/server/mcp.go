@@ -17,6 +17,7 @@ import (
 	"pg-mcp/internal/postgres"
 )
 
+// queryFunc must return errors safe to report to both clients and logs.
 type queryFunc func(context.Context, string) (postgres.Result, error)
 
 // New builds the HTTP handler from a validated configuration.
@@ -83,13 +84,17 @@ func newMCP(dbs map[string]queryFunc, logger *slog.Logger) *mcp.Server {
 		} else {
 			err = errors.New("unknown or unauthorized database")
 		}
-		level, status := slog.LevelInfo, "success"
+		durationMS := float64(time.Since(start)) / float64(time.Millisecond)
 		if err != nil {
-			level, status = slog.LevelError, "error"
+			log := logger
+			var connErr *postgres.ConnectionError
+			if errors.As(err, &connErr) {
+				log = log.With("database", in.Database, "connection_reason", connErr.Reason)
+			}
+			log.ErrorContext(ctx, "execute_sql", "duration_ms", durationMS, "status", "error", "error", err)
+		} else {
+			logger.InfoContext(ctx, "execute_sql", "duration_ms", durationMS, "status", "success")
 		}
-		logger.Log(ctx, level, "execute_sql",
-			"duration_ms", float64(time.Since(start))/float64(time.Millisecond),
-			"status", status)
 		return nil, result, err
 	})
 	return srv

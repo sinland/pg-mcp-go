@@ -1,9 +1,10 @@
 services:
   pg-mcp:
     image: gcr.io/distroless/static-debian12:nonroot
+    network_mode: host
     user: "${PG_MCP_USER:-65532:65532}"
     entrypoint: ["/pg-mcp"]
-    command: ["-config", "/etc/pg-mcp/config.yaml"]
+    command: ["-config", "/etc/pg-mcp/config.yaml", "-listen", "0.0.0.0:9000"]
     read_only: true
     cap_drop: [ALL]
     restart: unless-stopped
@@ -20,29 +21,3 @@ services:
         read_only: true
         bind:
           create_host_path: false
-
-  caddy:
-    image: caddy:2-alpine
-    restart: unless-stopped
-    depends_on:
-      - pg-mcp
-    environment:
-      CADDY_HOST: "${CADDY_DOMAIN:-${PUBLIC_IP:?Set PUBLIC_IP to the server's public IP address}}"
-    ports:
-      - "${HTTP_BIND_IP:-127.0.0.1}:9080:9080"
-      - "${ACME_HTTP_BIND:-127.0.0.1:9081}:80"
-      - "9443:9443"
-      - "9443:9443/udp"
-    volumes:
-      - type: bind
-        source: ./Caddyfile
-        target: /etc/caddy/Caddyfile
-        read_only: true
-        bind:
-          create_host_path: false
-      - caddy_data:/data
-      - caddy_config:/config
-
-volumes:
-  caddy_data:
-  caddy_config:

@@ -19,17 +19,21 @@ func main() {
 	slog.SetDefault(slog.New(slog.NewJSONHandler(os.Stderr, nil)))
 
 	path := flag.String("config", "config.yaml", "path to the YAML configuration")
+	listen := flag.String("listen", "", "override server.listen from the YAML configuration")
 	flag.Parse()
-	if err := run(*path); err != nil {
+	if err := run(*path, *listen); err != nil {
 		slog.Error("pg-mcp stopped", "error", err)
 		os.Exit(1)
 	}
 }
 
-func run(path string) error {
+func run(path, listen string) error {
 	cfg, err := config.Load(path)
 	if err != nil {
 		return err
+	}
+	if listen != "" {
+		cfg.Server.Listen = listen
 	}
 	handler, err := server.New(cfg)
 	if err != nil {

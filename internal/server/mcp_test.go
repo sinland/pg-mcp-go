@@ -74,6 +74,7 @@ func callMCP(t *testing.T, h http.Handler, key, method, params string) string {
 }
 
 func TestQueryLogs(t *testing.T) {
+	const queryErr = "PostgreSQL rejected query (SQLSTATE 42501)"
 	file, err := os.CreateTemp(t.TempDir(), "queries")
 	if err != nil {
 		t.Fatal(err)
@@ -88,7 +89,7 @@ func TestQueryLogs(t *testing.T) {
 			return postgres.Result{Columns: []string{}, Rows: [][]*string{}}, nil
 		},
 		"private": func(context.Context, string) (postgres.Result, error) {
-			return postgres.Result{}, errors.New("sensitive error")
+			return postgres.Result{}, errors.New(queryErr)
 		},
 	}, slog.New(slog.NewJSONHandler(file, nil)))
 	const reports = `{"name":"execute_sql","arguments":{"database":"reports","sql":"select 123"}}`
@@ -101,18 +102,20 @@ func TestQueryLogs(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, secret := range []string{"alice-key", "bob-key", "select 123", "sensitive error"} {
+	for _, secret := range []string{"alice-key", "bob-key", "select 123"} {
 		if bytes.Contains(data, []byte(secret)) {
 			t.Errorf("log contains %q", secret)
 		}
 	}
-	want := []struct{ client, status string }{
-		{"alice", "success"}, {"bob", "error"}, {"alice", "error"},
+	want := []struct{ client, level, status, message string }{
+		{"alice", "INFO", "success", ""},
+		{"bob", "ERROR", "error", queryErr},
+		{"alice", "ERROR", "error", "unknown or unauthorized database"},
 	}
 	for line := range bytes.Lines(data) {
 		var record struct {
-			Msg, Client, Status string
-			Duration            *float64 `json:"duration_ms"`
+			Msg, Client, Level, Status, Error string
+			Duration                          *float64 `json:"duration_ms"`
 		}
 		if err := json.Unmarshal(line, &record); err != nil {
 			t.Fatal(err)
@@ -120,7 +123,8 @@ func TestQueryLogs(t *testing.T) {
 		if record.Msg != "execute_sql" {
 			continue
 		}
-		if len(want) == 0 || record.Client != want[0].client || record.Status != want[0].status ||
+		if len(want) == 0 || record.Client != want[0].client || record.Level != want[0].level ||
+			record.Status != want[0].status || record.Error != want[0].message ||
 			record.Duration == nil || *record.Duration < 0 {
 			t.Fatalf("unexpected query log: %s", line)
 		}
@@ -128,5 +132,25 @@ func TestQueryLogs(t *testing.T) {
 	}
 	if len(want) != 0 {
 		t.Errorf("missing query logs: %v", want)
+	}
+}
+
+func TestConnectionReasonOnlyInLogs(t *testing.T) {
+	var logs bytes.Buffer
+	h := newHandler(map[string]config.User{
+		"alice": {APIKey: "alice-key", Databases: []string{"reports"}},
+	}, map[string]queryFunc{
+		"reports": func(context.Context, string) (postgres.Result, error) {
+			return postgres.Result{}, &postgres.ConnectionError{Reason: "connection refused"}
+		},
+	}, slog.New(slog.NewJSONHandler(&logs, nil)))
+	response := callMCP(t, h, "alice-key", "tools/call", `{"name":"execute_sql","arguments":{"database":"reports","sql":"select 1"}}`)
+	if !strings.Contains(response, "database connection failed") || strings.Contains(response, "connection refused") {
+		t.Errorf("unexpected client response: %s", response)
+	}
+	for _, field := range []string{`"database":"reports"`, `"connection_reason":"connection refused"`, `"error":"database connection failed"`} {
+		if !strings.Contains(logs.String(), field) {
+			t.Errorf("missing %s in %s", field, logs.String())
+		}
 	}
 }

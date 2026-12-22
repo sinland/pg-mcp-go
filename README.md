@@ -4,87 +4,89 @@ A Go MCP server for read-only PostgreSQL queries over Streamable HTTP. Each API 
 
 The server writes application logs, HTTP server errors, and MCP diagnostics to stderr as one JSON object per line using Go's standard `slog` JSON handler.
 
-Each `execute_sql` call that reaches the tool handler logs the configured username as `client`, elapsed time as `duration_ms`, and `status` as `success` or `error`. Timing includes waiting for a query slot, connecting, and reading results. Denied database access counts as an error. Query logs omit SQL text, API keys, results, and error details.
+Each `execute_sql` call that reaches the tool handler logs the configured username as `client`, elapsed time as `duration_ms`, and `status` as `success` or `error`. Timing includes waiting for a query slot, connecting, and reading results. Failed calls, including denied database access, also log the sanitized message returned to the client in the `error` field. Query logs omit SQL text, API keys, results, connection strings, and raw PostgreSQL error details.
+
+Connection failures include the configured alias as `database` and a sanitized `connection_reason` in the server log. The MCP client still receives `database connection failed`.
 
 ## Configure
 
 Copy `config.example.yaml` to `config.yaml`. Replace the connection strings with PostgreSQL URLs or libpq-style keyword/value strings. Generate a separate key for each user with `openssl rand -hex 32`. The example keys intentionally fail validation. Remove any unused databases and users.
 
 - Each user needs a unique `api_key` of at least 32 visible ASCII characters and a nonempty `databases` list.
-- The optional `server` section defaults to `127.0.0.1:8080`, a 15s timeout, 500 rows, and 8 concurrent queries per database. The example listens on all container interfaces for Docker.
+- The optional `server` section defaults to `127.0.0.1:8080`, a 15s timeout, 500 rows, and 8 concurrent queries per database. The example uses `127.0.0.1:9000` for Docker. The `-listen` command-line flag overrides `server.listen`.
 - Keep the YAML file private. The server reads it once on startup. Restart after rotating a key or changing a connection string.
 
 Use a dedicated PostgreSQL login for each connection with only the required schema and table access. Check inherited grants, public privileges, and access to functions or extensions with external side effects. PostgreSQL [read-only transactions](https://www.postgresql.org/docs/current/sql-set-transaction.html) restrict writes but cannot make arbitrary user-defined functions safe. All users granted an alias share its database privileges. Prefer `sslmode=verify-full` for remote databases and mount the CA file if your DSN specifies `sslrootcert`.
 
 ## Docker
 
-Prepare [`config.yaml`](#configure) in the repository root. Set `server.listen` to `"0.0.0.0:8080"` and use database hostnames reachable from the container.
+The Linux deployment uses [host networking](https://docs.docker.com/engine/network/drivers/host/). The pg-mcp container shares the host's network namespace and can reach its loopback services. Use this setup on a trusted host. Docker port publishing and service-name DNS are unnecessary.
 
-### Docker Compose with HTTP on 9080 and HTTPS on 9443
+Prepare [`config.yaml`](#configure) with the database connection strings and API keys. For PostgreSQL on the Docker host, use `127.0.0.1` in the connection strings for both deployment options.
 
-Place a statically linked Linux executable for your Docker engine's architecture at `./pg-mcp`, beside `compose.yaml`, `Caddyfile`, and `config.yaml`. Compose mounts the binary and config read-only and skips compilation. To use a different binary path, set `PG_MCP_BINARY` in `.env`.
+| PostgreSQL deployment | Port to use in the connection string |
+| --- | --- |
+| Native PostgreSQL listening on `127.0.0.1:5432` | `5432` |
+| Container published with `127.0.0.1:5432:5432` | `5432` |
+| Second container published with `127.0.0.1:5433:5432` | `5433` |
 
-Use a public IP address you control. No domain or DNS record is required. Allow inbound TCP **9443** for HTTPS and optionally UDP **9443** for HTTP/3. Caddy proxies requests to `http://pg-mcp:8080` on the Compose network. Compose leaves host ports 80 and 443 free.
+Keep the database bound to loopback. With `sslmode=verify-full`, the server certificate must cover the address or hostname in the connection string.
 
-Local clients can use `http://127.0.0.1:9080/mcp` without an HTTPS redirect. Plain HTTP carries bearer tokens, queries, and results unencrypted. Keep the default loopback binding or set `HTTP_BIND_IP` in `.env` to a trusted VPN interface address. Use HTTPS for public access.
+### Docker Compose with HTTP on all interfaces
 
-#### Route certificate validation
+Place a statically linked Linux executable for your Docker engine's architecture at `./pg-mcp`, beside `compose.yaml` and `config.yaml`. Compose mounts the binary and config read-only and skips compilation. To use a different binary path, set `PG_MCP_BINARY` in `.env`.
 
-[Let's Encrypt HTTP-01 validation](https://letsencrypt.org/docs/challenge-types/#http-01-challenge) requires public TCP port 80 for issuance and renewal. **If upgrading, move the validation upstream from `127.0.0.1:9080` to `127.0.0.1:9081`** and update any explicit `ACME_HTTP_BIND` that uses port 9080.
+Compose runs a single pg-mcp service. It overrides `server.listen` with `-listen 0.0.0.0:9000` to accept connections on all host interfaces. Remote clients use `http://<host>:9000/mcp` with the Docker host's reachable IP address or DNS name.
 
-- **Existing web server on port 80.** Forward only `/.well-known/acme-challenge/` for the public IP to `http://127.0.0.1:9081`. Preserve the original Host header and request path. Exclude this path from redirects and authentication. Leave other sites and port 443 unchanged.
-- **Free port 80.** Set `ACME_HTTP_BIND=0.0.0.0:80` in `.env` to let Caddy handle validation and HTTP redirects directly on IPv4.
+Plain HTTP leaves API keys, queries, and results unencrypted in transit. Restrict inbound TCP port 9000 to trusted networks. Use a VPN or HTTPS proxy for traffic over untrusted networks.
 
-For example, add this location to the host Nginx server block that handles HTTP requests for the IP. If Nginx runs in another container, connect it to the same Docker network and use `http://caddy:80` as the upstream.
+#### Start the service
 
-```nginx
-location ^~ /.well-known/acme-challenge/ {
-    proxy_set_header Host $http_host;
-    proxy_pass http://127.0.0.1:9081;
-}
-```
+For a first deployment from your development machine, see [Deploy over SSH](#deploy-over-ssh). To start directly on the Docker host, use the commands below.
 
-Keep the route active for automatic renewal. If you cannot route public port 80 to Caddy, this configuration cannot obtain a public IP certificate on port 9443 alone.
-
-#### Start the services
-
-Replace `203.0.113.10` with your server's public IP. These commands assume your current user owns `config.yaml` and run pg-mcp with that user's UID and GID.
+These commands assume your current user owns `config.yaml` and run pg-mcp with that user's UID and GID.
 
 ```sh
-export PUBLIC_IP=203.0.113.10
 export PG_MCP_USER="$(id -u):$(id -g)"
 chmod +x ./pg-mcp
 chmod 600 config.yaml
 docker compose up -d
-curl -fsS http://127.0.0.1:9080/healthz
-docker compose logs caddy
+curl -fsS http://127.0.0.1:9000/healthz
+docker compose logs pg-mcp
 ```
 
-Save `PUBLIC_IP` and the numeric `PG_MCP_USER` value in `.env` to reuse them across shells. The default UID and GID are both 65532. If you previously set `CADDY_DOMAIN`, remove it from your shell and `.env` to use the IP. An explicit `CADDY_DOMAIN` overrides `PUBLIC_IP` for deployments using a public hostname.
+Save the numeric `PG_MCP_USER` value in `.env` to reuse it across shells. The default UID and GID are both 65532. Stop the service with `docker compose down`.
 
-Caddy requests a [short-lived IP certificate from Let's Encrypt](https://letsencrypt.org/2026/01/15/6day-and-ip-general-availability) and renews it automatically. Preserve the `caddy_data` volume across restarts. Once issuance succeeds, check for `ok` and [connect your MCP client](#connect-an-mcp-client) to `https://203.0.113.10:9443/mcp` using your actual IP.
+To upgrade an existing host-network deployment, replace `compose.yaml` on the host and run `docker compose up -d --remove-orphans` in the same Compose project. This applies the new listener and removes the old proxy container. Switch clients from port 9080 to port 9000.
+
+#### Migrate an existing bridge deployment
+
+1. Build the new binary with `make linux-build LINUX_ARCH=amd64` (or `arm64` for an ARM server). Stage it on the server alongside the current binary under a different filename. The previous binary does not support `-listen`.
+2. Update `config.yaml` to use `127.0.0.1` and each database's host port. Keep the existing API keys, permissions, and Compose project name. Remove any `COMPOSE_FILE` entry for `compose.postgres.yaml`, `PG_MCP_DB_NETWORK`, `HTTP_BIND_IP`, and `ACME_HTTP_BIND`.
+3. Replace `compose.yaml`, then move the staged binary into place at `./pg-mcp` or the configured `PG_MCP_BINARY` path. Run `docker compose up -d --force-recreate --remove-orphans` once with the original user settings.
+4. Check `curl -fsS http://127.0.0.1:9000/healthz`, then run `SELECT 1` through `execute_sql` on each database. The health endpoint does not connect to PostgreSQL.
+
+#### Deploy over SSH
+
+The same command handles a first installation, a stopped service, and a running service. Prepare the deployment directory on the Docker host with a valid `config.yaml`. Keep credentials on the server. If the file is private to your non-root SSH user, set `PG_MCP_USER` in the server's `.env` to that user's numeric UID and GID, for example `PG_MCP_USER=1000:1000`. Otherwise the container defaults to `65532:65532`.
+
+From the repository root, supply the SSH destination and absolute path to the deployment directory.
 
 ```sh
-curl -fsS "https://${PUBLIC_IP}:9443/healthz"
+./deploy.sh deploy@203.0.113.10 /opt/pg_mcp
 ```
 
-For IPv6, set `PUBLIC_IP` to the bare address and use brackets in URLs, for example `https://[2001:db8::1]:9443/mcp`. Stop both services with `docker compose down`. For localhost or private IPs, use the standalone setup below.
+The script builds for the Docker host's architecture (amd64 or arm64), uploads the binary and `compose.yaml`, and verifies the binary's SHA-256 checksum. It installs `compose.yaml` only if missing and never uploads `config.yaml` or `.env`.
 
-#### Update a running deployment over SSH
+On a fresh host, the script reads the binary path from the resolved Compose configuration, installs the executable, and starts pg-mcp. For an existing container, it replaces the mounted binary and starts or restarts pg-mcp.
 
-Run this from the repository root with your SSH destination and the absolute path to the server's Compose directory.
+If startup fails or `http://127.0.0.1:9000/healthz` fails ten checks, the script restores the previous binary and running state. On a failed first start it removes the new pg-mcp container and binary so you can correct the configuration and retry.
 
-```sh
-./deploy.sh deploy@203.0.113.10 /opt/pg-mcp
-```
-
-The script detects the Docker host's architecture (amd64 or arm64), runs `make linux-build`, and verifies the uploaded binary's SHA-256 checksum before stopping `pg-mcp`. It replaces the mounted binary, including a custom `PG_MCP_BINARY`, and starts the service. Caddy stays up, and the server's configuration files are left untouched. If startup fails or `/healthz` fails ten checks from the Caddy container, the script restores the previous binary, restarts `pg-mcp`, and exits with an error.
-
-Both machines need `sha256sum`. The SSH user needs access to Docker Compose, `flock`, and permission to replace the binary. Save the Compose settings in the server's `.env` so they are available over SSH.
+Both machines need `tar` and `sha256sum`. The SSH user needs Docker and Compose access, `curl`, `flock`, and write access to the deployment and binary directories. The first deployment also uses Python 3 on the Docker host to read the resolved Compose JSON.
 
 ### Standalone Docker over HTTP
 
-Both standalone options below mount the config read-only, run as your UID/GID, and publish port 8080 only on the host's loopback interface.
+Both Linux options below use host networking, mount the config read-only, and run as your UID/GID. They serve plain HTTP only on the host loopback address.
 
 #### Build and run the Docker image
 
@@ -96,7 +98,7 @@ docker build -t pg-mcp .
 docker run --rm --name pg-mcp --read-only --cap-drop=ALL \
   --user "$(id -u):$(id -g)" \
   --mount "type=bind,src=$PWD/config.yaml,dst=/etc/pg-mcp/config.yaml,readonly" \
-  -p 127.0.0.1:8080:8080 pg-mcp
+  --network host pg-mcp -config /etc/pg-mcp/config.yaml -listen 127.0.0.1:9000
 ```
 
 The image defaults to UID/GID 65532. You can omit `--user` if that user can read the mounted config.
@@ -120,14 +122,14 @@ docker run --rm --name pg-mcp --read-only --cap-drop=ALL \
   --user "$(id -u):$(id -g)" \
   --mount "type=bind,src=$PWD/bin/pg-mcp-linux,dst=/pg-mcp,readonly" \
   --mount "type=bind,src=$PWD/config.yaml,dst=/etc/pg-mcp/config.yaml,readonly" \
-  -p 127.0.0.1:8080:8080 \
+  --network host \
   --entrypoint /pg-mcp gcr.io/distroless/static-debian12:nonroot \
-  -config /etc/pg-mcp/config.yaml
+  -config /etc/pg-mcp/config.yaml -listen 127.0.0.1:9000
 ```
 
 #### Check the running container
 
-From another terminal, run `curl -fsS http://127.0.0.1:8080/healthz`. Expect `ok`, then [connect an MCP client](#connect-an-mcp-client). Stop the container with `docker stop pg-mcp`.
+From another terminal, run `curl -fsS http://127.0.0.1:9000/healthz`. Expect `ok`, then [connect an MCP client](#connect-an-mcp-client). Stop the container with `docker stop pg-mcp`.
 
 For remote clients, terminate HTTPS at a reverse proxy, forward `Authorization`, and disable response buffering for SSE. The server itself serves plain HTTP.
 
@@ -147,7 +149,7 @@ Set `PG_MCP_TEST_DSN` to a disposable PostgreSQL database connection string and 
 
 ## Connect an MCP client
 
-Start pg-mcp with `make run` or [Docker](#docker). The examples use the local [Streamable HTTP](https://modelcontextprotocol.io/specification/2025-11-25/basic/transports) endpoint `http://127.0.0.1:8080/mcp`. For a remote server, substitute its HTTPS URL, including `/mcp`.
+Start pg-mcp with `make run` or [Docker](#docker). The examples use the local [Streamable HTTP](https://modelcontextprotocol.io/specification/2025-11-25/basic/transports) endpoint `http://127.0.0.1:8080/mcp`. On the Docker host, use `http://127.0.0.1:9000/mcp`. From another machine, connect to the Compose service at `http://<host>:9000/mcp`.
 
 In the terminal where you'll launch the client, enter your user's `api_key` from `config.yaml` at the prompt. This Bash or Zsh command keeps the key out of shell history. Repeat it in each new shell.
 
