@@ -79,7 +79,11 @@ func TestQueryLogs(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer file.Close()
+	defer func() {
+		if err := file.Close(); err != nil {
+			t.Error(err)
+		}
+	}()
 	users := map[string]config.User{
 		"alice": {APIKey: "alice-key", Databases: []string{"reports"}},
 		"bob":   {APIKey: "bob-key", Databases: []string{"private"}},

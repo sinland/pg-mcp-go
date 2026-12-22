@@ -13,7 +13,9 @@ func TestRoutes(t *testing.T) {
 			if r.Header.Get("Authorization") != "" {
 				t.Error("key forwarded to MCP")
 			}
-			w.Write([]byte(name))
+			if _, err := w.Write([]byte(name)); err != nil {
+				t.Error(err)
+			}
 		}
 	}
 	h := newMux(routes{

@@ -147,6 +147,23 @@ go run ./cmd/pg-mcp -config config.yaml
 
 Set `PG_MCP_TEST_DSN` to a disposable PostgreSQL database connection string and run `go test -count=1 ./internal/postgres` for the optional integration test. It checks read-only mode, rejection of multiple statements and a data-modifying CTE, empty results, NULLs, and row truncation.
 
+### Continuous integration
+
+Pull requests and pushes to `main` run formatting and module checks, Go vet, golangci-lint, actionlint, and race tests with coverage on Go 1.25, 1.26, and the latest stable release. CI runs the integration test against disposable PostgreSQL 16, 17, and 18 services. It also builds Linux amd64 and arm64 binaries, validates Compose, and checks the Docker image's `/healthz` endpoint using temporary keys.
+
+Run the core checks locally before opening a pull request.
+
+```sh
+gofmt -l cmd internal
+go mod tidy -diff
+go mod verify
+go vet ./...
+make test
+docker compose config --quiet
+```
+
+The Go security workflow runs `govulncheck` on pull requests, pushes to `main`, and weekly. Dependency review fails a pull request if it introduces a dependency with a known high or critical vulnerability. Dependabot checks for Go module, Docker image, and GitHub Actions updates weekly.
+
 ## Connect an MCP client
 
 Start pg-mcp with `make run` or [Docker](#docker). The examples use the local [Streamable HTTP](https://modelcontextprotocol.io/specification/2025-11-25/basic/transports) endpoint `http://127.0.0.1:8080/mcp`. On the Docker host, use `http://127.0.0.1:9000/mcp`. From another machine, connect to the Compose service at `http://<host>:9000/mcp`.
