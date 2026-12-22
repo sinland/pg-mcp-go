@@ -1,0 +1,13 @@
+.idea/
+.venv/
+__pycache__/
+*.egg-info/
+build/
+dist/
+config.yaml
+config.yml
+.env
+.pytest_cache/
+/pg-mcp
+/bin/
+coverage.out

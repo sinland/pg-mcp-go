@@ -1,0 +1,20 @@
+server:
+  # Listen on the container interface. Use 127.0.0.1:8080 for local development.
+  listen: "0.0.0.0:8080"
+  query_timeout: 15s
+  max_rows: 500
+  max_concurrent_queries: 8  # per database
+
+databases:
+  reports:
+    connection_string: "postgresql://reader:REPLACE_ME@reports.example.org:5432/reports?sslmode=verify-full"
+  inventory:
+    connection_string: "postgresql://reader:REPLACE_ME@stock.example.org:5432/warehouse?sslmode=verify-full"
+
+users:
+  analyst:
+    api_key: "REPLACE_WITH_RANDOM_KEY_1"
+    databases: [reports, inventory]
+  auditor:
+    api_key: "REPLACE_WITH_RANDOM_KEY_2"
+    databases: [reports]
